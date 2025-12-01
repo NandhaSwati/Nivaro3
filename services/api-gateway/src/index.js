@@ -12,6 +12,7 @@ const PORT = process.env.PORT || 8080;
 const JWT_SECRET = process.env.JWT_SECRET || 'devsecret';
 const USER_SERVICE_URL = process.env.USER_SERVICE_URL || 'http://user-service:4001';
 const BOOKING_SERVICE_URL = process.env.BOOKING_SERVICE_URL || 'http://booking-service:4002';
+const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL || 'http://auth-service:4004';
 
 // Simple request id for correlation in logs
 app.use((req, _res, next) => {
@@ -75,6 +76,8 @@ function makeProxy(target, label, pathRewrite) {
           if (req.user.sub) proxyReq.setHeader('x-user-id', String(req.user.sub));
           if (req.user.email) proxyReq.setHeader('x-user-email', req.user.email);
           if (req.user.name) proxyReq.setHeader('x-user-name', req.user.name);
+          if (req.user.phone) proxyReq.setHeader('x-user-phone', req.user.phone);
+          if (req.user.address) proxyReq.setHeader('x-user-address', req.user.address);
           console.log(`[proxy:${label}] injected user headers sub=${req.user.sub} email=${req.user.email}`);
         } catch (_) {}
       } else {
@@ -87,6 +90,8 @@ function makeProxy(target, label, pathRewrite) {
             if (payload.sub) proxyReq.setHeader('x-user-id', String(payload.sub));
             if (payload.email) proxyReq.setHeader('x-user-email', payload.email);
             if (payload.name) proxyReq.setHeader('x-user-name', payload.name);
+            if (payload.phone) proxyReq.setHeader('x-user-phone', payload.phone);
+            if (payload.address) proxyReq.setHeader('x-user-address', payload.address);
             console.log(`[proxy:${label}] decoded JWT payload for headers sub=${payload.sub}`);
           } catch {}
         }
@@ -96,8 +101,11 @@ function makeProxy(target, label, pathRewrite) {
   });
 }
 
-// User service: auth and user profile
-app.use('/api/auth', makeProxy(USER_SERVICE_URL, 'users', (p, req) => '/auth' + req.url));
+// Auth service: registration/login
+// The auth-service defines routes under `/api/auth/*` so rewrite to that path
+app.use('/api/auth', makeProxy(AUTH_SERVICE_URL, 'auth', (p, req) => '/api/auth' + req.url));
+
+// User service: user profile (kept separate)
 app.use('/api/users', makeProxy(USER_SERVICE_URL, 'users', (p, req) => '/users' + req.url));
 
 // Booking service: services catalog and bookings

@@ -24,18 +24,19 @@ function signToken(user) {
 
 app.post('/auth/register', async (req, res) => {
   try {
-    let { name, email, password, role = 'user', address = null } = req.body || {};
+    let { name, email, password, role = 'user', phone = null, address = null } = req.body || {};
     name = (name || '').trim();
     email = (email || '').trim().toLowerCase();
     password = (password || '').trim();
+    phone = (phone || '').trim() || null;
     address = (address || '').trim() || null;
     if (!name || !email || !password) return res.status(400).json({ error: 'Missing fields' });
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Invalid email' });
     if (password.length < 6) return res.status(400).json({ error: 'Password too short' });
     const hash = await bcrypt.hash(password, 10);
     const { rows } = await pool.query(
-      'INSERT INTO users (name, email, password_hash, role, address) VALUES ($1,$2,$3,$4,$5) RETURNING id,name,email,role,address,created_at',
-      [name, email, hash, role, address]
+      'INSERT INTO users (name, email, password_hash, role, phone, address) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,name,email,role,phone,address,created_at',
+      [name, email, hash, role, phone, address]
     );
     const user = rows[0];
     const token = signToken(user);
@@ -59,7 +60,7 @@ app.post('/auth/login', async (req, res) => {
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
     const token = signToken(user);
-    res.json({ user: { id: user.id, name: user.name, email: user.email, role: user.role }, token });
+    res.json({ user: { id: user.id, name: user.name, email: user.email, role: user.role, phone: user.phone, address: user.address }, token });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Server error' });
@@ -73,7 +74,7 @@ app.get('/users/me', async (req, res) => {
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
     if (!token) return res.status(401).json({ error: 'Missing token' });
     const payload = jwt.verify(token, JWT_SECRET);
-    const { rows } = await pool.query('SELECT id,name,email,role,address,location_lat,location_lng,created_at FROM users WHERE id=$1', [payload.sub]);
+    const { rows } = await pool.query('SELECT id,name,email,role,phone,address,location_lat,location_lng,created_at FROM users WHERE id=$1', [payload.sub]);
     const me = rows[0];
     res.json({ user: me });
   } catch (e) {
@@ -94,13 +95,13 @@ app.put('/users/me', async (req, res) => {
     if (typeof location_lat !== 'undefined') { fields.push('location_lat'); values.push(location_lat); }
     if (typeof location_lng !== 'undefined') { fields.push('location_lng'); values.push(location_lng); }
     if (fields.length === 0) {
-      const { rows } = await pool.query('SELECT id,name,email,role,address,location_lat,location_lng,created_at FROM users WHERE id=$1', [payload.sub]);
+      const { rows } = await pool.query('SELECT id,name,email,role,phone,address,location_lat,location_lng,created_at FROM users WHERE id=$1', [payload.sub]);
       return res.json({ user: rows[0] });
     }
     const sets = fields.map((f, i) => `${f}=$${i+1}`).join(',');
     values.push(payload.sub);
     await pool.query(`UPDATE users SET ${sets} WHERE id=$${values.length}`, values);
-    const { rows } = await pool.query('SELECT id,name,email,role,address,location_lat,location_lng,created_at FROM users WHERE id=$1', [payload.sub]);
+    const { rows } = await pool.query('SELECT id,name,email,role,phone,address,location_lat,location_lng,created_at FROM users WHERE id=$1', [payload.sub]);
     res.json({ user: rows[0] });
   } catch (e) {
     res.status(401).json({ error: 'Invalid token' });

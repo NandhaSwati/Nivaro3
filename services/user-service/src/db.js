@@ -30,6 +30,7 @@ export async function initDb() {
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'user',
+      phone TEXT,
       address TEXT,
       location_lat DOUBLE PRECISION,
       location_lng DOUBLE PRECISION,
@@ -39,6 +40,12 @@ export async function initDb() {
   await pool.query(`
     DO $$
     BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name='users' AND column_name='phone'
+      ) THEN
+        ALTER TABLE users ADD COLUMN phone TEXT;
+      END IF;
       IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_name='users' AND column_name='address'

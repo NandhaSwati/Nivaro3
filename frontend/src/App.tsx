@@ -3,11 +3,10 @@ import { HeroSection } from "./components/HeroSection"
 import { ServiceCategories } from "./components/ServiceCategories"
 import { HowItWorks } from "./components/HowItWorks"
 import { ServiceProviderProfile } from "./components/ServiceProviderProfile"
-import { UserDashboard } from "./components/UserDashboard"
 import { BlogResources } from "./components/BlogResources"
 import { HelperOnboarding } from "./components/HelperOnboarding"
 import { Footer } from "./components/Footer"
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import Login from './components/Login'
 import Register from './components/Register'
 import LoginPage from './pages/LoginPage'
@@ -18,9 +17,47 @@ import ServiceDetailPage from './pages/ServiceDetailPage'
 import PaymentPage from './pages/PaymentPage'
 import BlogPage from './pages/BlogPage'
 
+const BOOKING_ACTION_SIGNAL_KEY = 'booking_action_signal'
+
 export default function App() {
   const [authModal, setAuthModal] = useState<null | 'login' | 'register'>(null)
   const [bookingToast, setBookingToast] = useState<{ message: string; detail?: string } | null>(null)
+  const [userRole, setUserRole] = useState<string | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastHandledSignalRef = useRef<number>(0)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const syncRole = () => {
+      try {
+        const raw = localStorage.getItem('auth_user')
+        if (!raw) {
+          setUserRole(null)
+          return
+        }
+        const parsed = JSON.parse(raw)
+        const role = typeof parsed?.role === 'string' ? parsed.role : null
+        setUserRole(role)
+      } catch {
+        setUserRole(null)
+      }
+    }
+
+    syncRole()
+    window.addEventListener('authChanged', syncRole)
+    window.addEventListener('storage', syncRole)
+    return () => {
+      window.removeEventListener('authChanged', syncRole)
+      window.removeEventListener('storage', syncRole)
+    }
+  }, [])
+
+  const isHelper = (userRole || '').toLowerCase() === 'helper'
+  const showToast = useCallback((message: string, detail?: string) => {
+    setBookingToast({ message, detail })
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = setTimeout(() => setBookingToast(null), 6000)
+  }, [])
 
   useEffect(() => {
     const openHandler = (e: any) => {
@@ -38,29 +75,19 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null
-    if (typeof window !== 'undefined') {
-      const pending = sessionStorage.getItem('booking_success_notice')
-      if (pending) {
-        sessionStorage.removeItem('booking_success_notice')
-        try {
-          const data = JSON.parse(pending)
-          const modeLabel = data?.mode === 'schedule' ? 'scheduled' : 'booked'
-          const whenLabel = data?.scheduledAt ? ` for ${new Date(data.scheduledAt).toLocaleString()}` : ''
-          setBookingToast({
-            message: 'Booking confirmed!',
-            detail: `${data?.service || 'Service'} with ${data?.helper || 'helper'} ${modeLabel}${whenLabel}.`,
-          })
-        } catch {
-          setBookingToast({ message: 'Booking confirmed!', detail: 'Your service is booked successfully.' })
-        }
-        timer = setTimeout(() => setBookingToast(null), 6000)
-      }
+    if (typeof window === 'undefined') return
+    const pending = sessionStorage.getItem('booking_success_notice')
+    if (!pending) return
+    sessionStorage.removeItem('booking_success_notice')
+    try {
+      const data = JSON.parse(pending)
+      const modeLabel = data?.mode === 'schedule' ? 'scheduled' : 'booked'
+      const whenLabel = data?.scheduledAt ? ` for ${new Date(data.scheduledAt).toLocaleString()}` : ''
+      showToast('Booking confirmed!', `${data?.service || 'Service'} with ${data?.helper || 'helper'} ${modeLabel}${whenLabel}.`)
+    } catch {
+      showToast('Booking confirmed!', 'Your service is booked successfully.')
     }
-    return () => {
-      if (timer) clearTimeout(timer)
-    }
-  }, [])
+  }, [showToast])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -73,6 +100,76 @@ export default function App() {
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
   }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isHelper) return
+
+    const getCurrentUser = () => {
+      try {
+        return JSON.parse(localStorage.getItem('auth_user') || 'null')
+      } catch {
+        return null
+      }
+    }
+
+    const processPayload = (payload: any) => {
+      if (!payload) return
+      if (payload.timestamp && payload.timestamp <= lastHandledSignalRef.current) return
+      const authUser = getCurrentUser()
+      if (!authUser || (authUser.role || '').toLowerCase() !== 'user') return
+      const currentUserId = authUser?.id || authUser?._id || authUser?.userId || authUser?.user_id
+      const matchesId = currentUserId && payload.userId && String(currentUserId) === String(payload.userId)
+      const matchesEmail = authUser?.email && payload.userEmail && authUser.email.toLowerCase() === String(payload.userEmail).toLowerCase()
+      if (!matchesId && !matchesEmail) return
+      lastHandledSignalRef.current = payload.timestamp || Date.now()
+      if (payload.action === 'accept' && payload.bookingId) {
+        const params = new URLSearchParams()
+        params.set('bookingId', String(payload.bookingId))
+        if (payload.serviceId) params.set('serviceId', String(payload.serviceId))
+        if (payload.helperId) params.set('helperId', String(payload.helperId))
+        if (payload.amount_cents && Number.isFinite(Number(payload.amount_cents))) {
+          const rupees = Math.max(0, Math.round(Number(payload.amount_cents) / 100))
+          params.set('amount', String(rupees))
+        }
+        if (payload.scheduled_at) params.set('scheduledAt', payload.scheduled_at)
+        window.location.href = `/payment?${params.toString()}`
+      } else if (payload.action === 'reject') {
+        showToast('Helper unavailable', 'Helper is busy, please choose another helper.')
+      }
+    }
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== BOOKING_ACTION_SIGNAL_KEY || !event.newValue) return
+      try {
+        processPayload(JSON.parse(event.newValue))
+      } catch {/* ignore parse errors */}
+    }
+
+    const handleCustomEvent = (event: Event) => {
+      processPayload((event as CustomEvent<any>).detail)
+    }
+
+    window.addEventListener('storage', handleStorage)
+    window.addEventListener('bookingActionSignal', handleCustomEvent as EventListener)
+
+    const existing = localStorage.getItem(BOOKING_ACTION_SIGNAL_KEY)
+    if (existing) {
+      try {
+        processPayload(JSON.parse(existing))
+      } catch {/* ignore */}
+    }
+
+    return () => {
+      window.removeEventListener('storage', handleStorage)
+      window.removeEventListener('bookingActionSignal', handleCustomEvent as EventListener)
+    }
+  }, [isHelper, showToast])
 
   // Simple path-based routing for login/register pages
   if (typeof window !== 'undefined') {
@@ -91,25 +188,22 @@ export default function App() {
       <Header />
       
       {/* Hero Section */}
-      <HeroSection />
+      <HeroSection isHelper={isHelper} />
 
       {/* Service Categories */}
-      <ServiceCategories />
+      {!isHelper && <ServiceCategories />}
       
       {/* How It Works */}
       <HowItWorks />
       
       {/* Service Provider Profile Example */}
-      <ServiceProviderProfile />
+      {!isHelper && <ServiceProviderProfile />}
       
       {/* Blog & Resources */}
       <BlogResources />
       
       {/* Helper Onboarding */}
       <HelperOnboarding />
-      
-      {/* User Dashboard */}
-      <UserDashboard />
       
       {/* Footer */}
       <Footer />
